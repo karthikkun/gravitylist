@@ -1,0 +1,61 @@
+:root {
+  /* Core Dark Slate Palette (User-specified) */
+  --bg-canvas: #0b0f17;
+  --bg-sidebar: #0e131e;
+  --bg-surface: #131a26;
+  --bg-surface-elevated: #182131;
+  --bg-surface-hover: #1d283b;
+  --bg-inset: #090d14;
+
+  /* Hairline Borders */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.18);
+
+  /* Typography Ink */
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+
+  /* Platform & Analytics Accents */
+  --accent-apple: #fa2d48;
+  --accent-apple-soft: rgba(250, 45, 72, 0.14);
+  --accent-apple-border: rgba(250, 45, 72, 0.28);
+
+  --accent-ytm: #ff5630;
+  --accent-ytm-soft: rgba(255, 86, 48, 0.14);
+  --accent-ytm-border: rgba(255, 86, 48, 0.28);
+
+  --accent-indigo: #6366f1;
+  --accent-indigo-bright: #818cf8;
+  --accent-indigo-soft: rgba(99, 102, 241, 0.15);
+  --accent-indigo-border: rgba(99, 102, 241, 0.3);
+
+  --accent-emerald: #10b981;
+  --accent-emerald-soft: rgba(16, 185, 129, 0.14);
+  --accent-amber: #f59e0b;
+  --accent-amber-soft: rgba(245, 158, 11, 0.14);
+
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
+    sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+
+  /* Radii & Spacing */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 999px;
+
+  /* Layout Metrics */
+  --sidebar-width: 244px;
+  --sidebar-collapsed: 72px;
+  --player-height: 76px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.72);
+}
