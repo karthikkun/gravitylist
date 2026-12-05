@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 
 ## [Unreleased]
 
+### Added
+- `ci.yml` workflow: runs tests, lint and build on every pull request into `main`.
+
 ## [0.1.0] - 2026-12-04
 
 ### Added
