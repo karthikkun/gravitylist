@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Info, Shield, Sparkles, Zap } from 'lucide-react';
 import { adapterRegistry, postHogZeroPiiAdapter } from './adapters/mockAdapters';
+import {
+  detectBrowserWorkerCapability,
+  getIndexedDbStatus,
+  parseBrowserPlaylistImport,
+  SAMPLE_BROWSER_IMPORT_JSON,
+  serializeZeroPiiBrowserSnapshot,
+  type BrowserWorkerMode,
+} from './architecture/browserOnlyEngine';
 import { feedCacheEngine } from './architecture/feedCache';
 import { formatRouteHash, parseRouteFromHash, type AppMode } from './architecture/routing';
 import { ephemeralSessionMemory } from './architecture/zeroPii';
@@ -18,6 +26,7 @@ import type {
   NavTab,
   Platform,
   PlatformConnectionState,
+  PreComputedFeedPayload,
   TelemetryEvent,
   Track,
   TransferOptions,
@@ -130,9 +139,27 @@ export function App() {
     () => feedCacheEngine.listPersistedKeys().length
   );
   const [refreshingBucket, setRefreshingBucket] = useState<FeedBucketKey | null>(null);
+  const [lastWorkerMode, setLastWorkerMode] = useState<BrowserWorkerMode>(() =>
+    detectBrowserWorkerCapability()
+  );
+  const [indexedDbSynced, setIndexedDbSynced] = useState<boolean>(false);
+  const [importedPlaylistCount, setImportedPlaylistCount] = useState<number>(0);
+  const [ramKeyTick, setRamKeyTick] = useState<number>(0);
   const [consentModalPlatform, setConsentModalPlatform] = useState<Platform | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void getIndexedDbStatus().then((status) => {
+      if (active) {
+        setIndexedDbSynced(status.available && status.recordCount > 0);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [cacheVersion]);
 
   const showToast = useCallback(
     (message: string, tone: ToastState['tone'] = 'default') => {
@@ -645,6 +672,7 @@ export function App() {
     setTelemetryEvents([]);
     setLiveRetainedDelta(0);
     setLiveSkipCount(0);
+    setIndexedDbSynced(false);
     setCacheVersion((v) => v + 1);
     setLocalStorageKeyCount(feedCacheEngine.listPersistedKeys().length);
     showToast('Cleared all local gl:* cache keys and telemetry events (0 PII stored)', 'amber');
@@ -654,6 +682,7 @@ export function App() {
     const restored = postHogZeroPiiAdapter.restoreDemoTelemetry(anonUserId);
     feedCacheEngine.restorePersistedCache(anonUserId);
     setTelemetryEvents([...restored]);
+    setIndexedDbSynced(true);
     setCacheVersion((v) => v + 1);
     setLocalStorageKeyCount(feedCacheEngine.listPersistedKeys().length);
     showToast('Restored demo Zero-PII telemetry & pre-computed cache buckets', 'indigo');
@@ -663,18 +692,115 @@ export function App() {
     async (bucket: FeedBucketKey) => {
       setRefreshingBucket(bucket);
       try {
-        const res = await feedCacheEngine.triggerAsyncWorkerRefresh(anonUserId, bucket);
+        const res = await feedCacheEngine.triggerAsyncWorkerRefresh(
+          anonUserId,
+          bucket,
+          telemetryEvents,
+          tracks
+        );
+        setLastWorkerMode(res.executionMode);
         setCacheVersion((v) => v + 1);
         setLocalStorageKeyCount(feedCacheEngine.listPersistedKeys().length);
         showToast(
-          `Refreshed ${res.bucket} asynchronously in ${res.workerDurationMs}ms`,
+          `Refreshed ${res.bucket} via ${
+            res.executionMode === 'web_worker' ? 'Browser Web Worker' : 'local thread'
+          } in ${res.workerDurationMs}ms`,
           'emerald'
         );
       } finally {
         setRefreshingBucket(null);
       }
     },
-    [anonUserId, showToast]
+    [anonUserId, telemetryEvents, tracks, showToast]
+  );
+
+  const handleImportBrowserPlaylist = useCallback(
+    (rawText: string, fileName: string, platform: Platform) => {
+      const imported = parseBrowserPlaylistImport(rawText, fileName, platform, tracks);
+      setPlaylists((prev) => [imported, ...prev]);
+      setImportedPlaylistCount((c) => c + 1);
+      setConnections((prev) => ({
+        ...prev,
+        [platform]: {
+          ...prev[platform],
+          playlistCount: prev[platform].playlistCount + 1,
+        },
+      }));
+      showToast(
+        `Parsed "${imported.name}" (${imported.totalTrackCount} tracks) locally in browser`,
+        'emerald'
+      );
+    },
+    [tracks, showToast]
+  );
+
+  const handleImportSampleBrowserPlaylist = useCallback(() => {
+    handleImportBrowserPlaylist(
+      SAMPLE_BROWSER_IMPORT_JSON,
+      'takeout_demo_playlist.json',
+      'youtube_music'
+    );
+  }, [handleImportBrowserPlaylist]);
+
+  const handleExportBrowserSnapshot = useCallback(() => {
+    const feedsRecord: Partial<Record<FeedBucketKey, PreComputedFeedPayload>> = {};
+    for (const snap of bucketSnapshots) {
+      feedsRecord[snap.bucketKey] = snap;
+    }
+    const json = serializeZeroPiiBrowserSnapshot({
+      anonUserId,
+      consent,
+      feeds: feedsRecord,
+      telemetryEvents,
+    });
+    try {
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'gravitylist-zero-pii-snapshot.json';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore DOM download fallback issues in headless environments
+    }
+    showToast('Exported Zero-PII browser snapshot (gravitylist-zero-pii-snapshot.json)', 'indigo');
+  }, [anonUserId, consent, bucketSnapshots, telemetryEvents, showToast]);
+
+  const handleSaveEphemeralClientKey = useCallback(
+    (platform: Platform, token: string) => {
+      if (!token.trim()) {
+        showToast('Enter a non-empty token or API key to stage in RAM', 'amber');
+        return;
+      }
+      ephemeralSessionMemory.setBrowserClientKey(platform, token);
+      setRamKeyTick((t) => t + 1);
+      showToast(
+        `Staged ${
+          platform === 'apple_music' ? 'Apple MusicKit JWT' : 'YouTube Data API v3 Key'
+        } strictly in ephemeral RAM (0 disk writes)`,
+        'emerald'
+      );
+    },
+    [showToast]
+  );
+
+  const ramStatus = useMemo(() => {
+    void ramKeyTick;
+    return ephemeralSessionMemory.getBrowserClientStatus();
+  }, [ramKeyTick]);
+
+  const browserEngineStatus = useMemo(
+    () => ({
+      workerMode: lastWorkerMode,
+      indexedDbSynced,
+      appleTokenInRam: ramStatus.appleMusicTokenConfigured,
+      youtubeKeyInRam: ramStatus.youtubeDataApiKeyConfigured,
+      importedPlaylistCount,
+    }),
+    [lastWorkerMode, indexedDbSynced, ramStatus, importedPlaylistCount]
   );
 
   const openHeaderConsentModal = () => {
@@ -807,6 +933,7 @@ export function App() {
                   telemetryEventCount={telemetryEvents.length}
                   localStorageKeyCount={localStorageKeyCount}
                   refreshingBucket={refreshingBucket}
+                  browserEngineStatus={browserEngineStatus}
                   onOpenConsentModal={(platform) => setConsentModalPlatform(platform)}
                   onDisconnectPlatform={handleDisconnectPlatform}
                   onToggleConsentScope={handleToggleConsentScope}
@@ -814,6 +941,10 @@ export function App() {
                   onClearLocalAndCachedTelemetry={handleClearLocalAndCachedTelemetry}
                   onRestoreDemoTelemetry={handleRestoreDemoTelemetry}
                   onTriggerWorkerRefresh={handleTriggerWorkerRefresh}
+                  onImportBrowserPlaylist={handleImportBrowserPlaylist}
+                  onImportSampleBrowserPlaylist={handleImportSampleBrowserPlaylist}
+                  onExportBrowserSnapshot={handleExportBrowserSnapshot}
+                  onSaveEphemeralClientKey={handleSaveEphemeralClientKey}
                 />
               )}
             </main>

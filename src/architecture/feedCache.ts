@@ -2,6 +2,7 @@ import type { FeedCacheStoreAdapter } from '../adapters/interfaces';
 import {
   DEFAULT_ANON_USER_ID,
   INITIAL_GLOBAL_CHART_CACHE,
+  INITIAL_TRACKS,
   PRECOMPUTED_FEEDS,
 } from '../data/mockCatalog';
 import type {
@@ -9,7 +10,15 @@ import type {
   FeedBucketKey,
   GlobalChartCachePayload,
   PreComputedFeedPayload,
+  TelemetryEvent,
+  Track,
 } from '../types/gravity';
+import {
+  clearIndexedDbMirror,
+  computeFeedInBrowserWorker,
+  mirrorToIndexedDb,
+  type BrowserWorkerMode,
+} from './browserOnlyEngine';
 import { sanitizeZeroPii } from './zeroPii';
 
 const FEED_BUCKETS: readonly FeedBucketKey[] = ['feed_morning', 'feed_afternoon', 'feed_night'];
@@ -182,6 +191,7 @@ export class PreComputedFeedCacheEngine implements FeedCacheStoreAdapter {
     const { clean } = sanitizeZeroPii(cloned);
     if (persist) {
       writeSanitizedToStorage(GLOBAL_CHART_STORAGE_KEY, clean);
+      void mirrorToIndexedDb(GLOBAL_CHART_STORAGE_KEY, clean);
     }
     return clean;
   }
@@ -205,7 +215,9 @@ export class PreComputedFeedCacheEngine implements FeedCacheStoreAdapter {
       this.userFeedStore.set(memoryKey, clean);
 
       if (persist) {
-        writeSanitizedToStorage(feedStorageKey(anonUserId, bucket), clean);
+        const key = feedStorageKey(anonUserId, bucket);
+        writeSanitizedToStorage(key, clean);
+        void mirrorToIndexedDb(key, clean);
       }
     }
   }
@@ -250,29 +262,46 @@ export class PreComputedFeedCacheEngine implements FeedCacheStoreAdapter {
 
   async triggerAsyncWorkerRefresh(
     anonUserId: string,
-    bucket: FeedBucketKey
-  ): Promise<{ bucket: FeedBucketKey; refreshedAt: string; workerDurationMs: number }> {
+    bucket: FeedBucketKey,
+    telemetryEvents: TelemetryEvent[] = [],
+    tracks: Track[] = INITIAL_TRACKS
+  ): Promise<{
+    bucket: FeedBucketKey;
+    refreshedAt: string;
+    workerDurationMs: number;
+    executionMode: BrowserWorkerMode;
+  }> {
     const workerStart = Date.now();
     const startEpoch = this.purgeEpoch;
-    await new Promise((resolve) => setTimeout(resolve, 420));
     const cacheKey = `${anonUserId}:${bucket}`;
     const existing = this.userFeedStore.get(cacheKey) ?? structuredClone(PRECOMPUTED_FEEDS[bucket]);
-    const refreshedAt = new Date().toISOString();
-    const updated: PreComputedFeedPayload = {
+    const seededExisting: PreComputedFeedPayload = {
       ...existing,
       anonUserId,
-      computedAt: refreshedAt,
-      ttlSeconds: 3600,
     };
+
+    const computed = await computeFeedInBrowserWorker(
+      seededExisting,
+      telemetryEvents,
+      tracks
+    );
+    const updated = computed.payload;
+    const key = feedStorageKey(anonUserId, bucket);
     const clean =
       this.purgeEpoch === startEpoch
-        ? writeSanitizedToStorage(feedStorageKey(anonUserId, bucket), updated)
+        ? writeSanitizedToStorage(key, updated)
         : sanitizeZeroPii(updated).clean;
+
+    if (this.purgeEpoch === startEpoch) {
+      void mirrorToIndexedDb(key, clean);
+    }
+
     this.userFeedStore.set(cacheKey, clean);
     return {
       bucket,
-      refreshedAt,
-      workerDurationMs: Date.now() - workerStart,
+      refreshedAt: clean.computedAt,
+      workerDurationMs: Math.max(computed.computeDurationMs, Date.now() - workerStart),
+      executionMode: computed.executionMode,
     };
   }
 
@@ -300,6 +329,8 @@ export class PreComputedFeedCacheEngine implements FeedCacheStoreAdapter {
       }
     }
 
+    void clearIndexedDbMirror();
+
     // Re-seed clean in-memory baseline ONLY (persist = false) so localStorage stays completely wiped
     this.seedDefaults(anonUserId, false);
     this.globalChartCache = this.initGlobalChartCache(false);
@@ -313,12 +344,15 @@ export class PreComputedFeedCacheEngine implements FeedCacheStoreAdapter {
         ...existing,
         anonUserId,
       };
-      const clean = writeSanitizedToStorage(feedStorageKey(anonUserId, bucket), payload);
+      const key = feedStorageKey(anonUserId, bucket);
+      const clean = writeSanitizedToStorage(key, payload);
       this.userFeedStore.set(memoryKey, clean);
+      void mirrorToIndexedDb(key, clean);
     }
 
     const globalPayload = this.globalChartCache ?? structuredClone(INITIAL_GLOBAL_CHART_CACHE);
     this.globalChartCache = writeSanitizedToStorage(GLOBAL_CHART_STORAGE_KEY, globalPayload);
+    void mirrorToIndexedDb(GLOBAL_CHART_STORAGE_KEY, this.globalChartCache);
   }
 
   listPersistedKeys(): string[] {

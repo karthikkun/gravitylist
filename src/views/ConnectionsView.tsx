@@ -1,9 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
   Database,
+  Download,
   HardDrive,
+  Key,
+  Laptop,
   Link2,
   PauseCircle,
   RefreshCw,
@@ -12,6 +15,7 @@ import {
   ShieldCheck,
   Trash2,
   Unplug,
+  Upload,
   Zap,
 } from 'lucide-react';
 import { AppleMusicIcon, YouTubeMusicIcon } from '../components/PlatformBadge';
@@ -41,6 +45,13 @@ export interface ConnectionsViewProps {
   telemetryEventCount: number;
   localStorageKeyCount: number;
   refreshingBucket: FeedBucketKey | null;
+  browserEngineStatus: {
+    workerMode: 'web_worker' | 'local_thread';
+    indexedDbSynced: boolean;
+    appleTokenInRam: boolean;
+    youtubeKeyInRam: boolean;
+    importedPlaylistCount: number;
+  };
   onOpenConsentModal: (platform: Platform) => void;
   onDisconnectPlatform: (platform: Platform) => void;
   onToggleConsentScope: (scope: 'listeningActivity' | 'telemetryAnalytics') => void;
@@ -48,6 +59,10 @@ export interface ConnectionsViewProps {
   onClearLocalAndCachedTelemetry: () => void;
   onRestoreDemoTelemetry: () => void;
   onTriggerWorkerRefresh: (bucket: FeedBucketKey) => void;
+  onImportBrowserPlaylist: (rawText: string, fileName: string, platform: Platform) => void;
+  onImportSampleBrowserPlaylist: () => void;
+  onExportBrowserSnapshot: () => void;
+  onSaveEphemeralClientKey: (platform: Platform, token: string) => void;
 }
 
 const STRIPPED_PII_KEYS = ['email', 'fullName', 'avatarUrl', 'raw_sub', 'oauthId', 'ip'] as const;
@@ -74,6 +89,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   telemetryEventCount,
   localStorageKeyCount,
   refreshingBucket,
+  browserEngineStatus,
   onOpenConsentModal,
   onDisconnectPlatform,
   onToggleConsentScope,
@@ -81,8 +97,29 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   onClearLocalAndCachedTelemetry,
   onRestoreDemoTelemetry,
   onTriggerWorkerRefresh,
+  onImportBrowserPlaylist,
+  onImportSampleBrowserPlaylist,
+  onExportBrowserSnapshot,
+  onSaveEphemeralClientKey,
 }) => {
   const platformOrder: readonly Platform[] = ['apple_music', 'youtube_music'];
+  const [importTargetPlatform, setImportTargetPlatform] = useState<Platform>('youtube_music');
+  const [appleJwtInput, setAppleJwtInput] = useState<string>('');
+  const [ytmKeyInput, setYtmKeyInput] = useState<string>('');
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === 'string' ? reader.result : '';
+      if (content.trim()) {
+        onImportBrowserPlaylist(content, file.name, importTargetPlatform);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -627,6 +664,202 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
               style={{ marginTop: 10, justifyContent: 'center', padding: '6px 10px' }}
             >
               Shared Read-Only Edge Cache (All Users)
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 5. Browser-Only Local-First Engine (Zero Backend Required) */}
+      <section
+        className="gl-card gl-card-pad"
+        aria-label="Browser-Only Local-First Engine"
+      >
+        <div className="gl-card-header">
+          <div>
+            <h3 className="gl-card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Laptop size={16} color="#818cf8" />
+              <span>Browser-Only Local-First Engine (Zero Backend Required)</span>
+            </h3>
+            <p className="gl-card-desc">
+              All relevance scoring, chart weighting, ISRC deduplication, Takeout/M3U parsing, and
+              telemetry computation run directly inside your browser using Web Workers + IndexedDB.
+            </p>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <span className="gl-badge gl-badge-indigo mono">
+              <Cpu size={11} />
+              <span>
+                {browserEngineStatus.workerMode === 'web_worker'
+                  ? 'Web Worker Compute'
+                  : 'Local Thread Compute'}
+              </span>
+            </span>
+            <span className="gl-badge gl-badge-emerald mono">
+              <HardDrive size={11} />
+              <span>
+                IndexedDB + localStorage Zero-PII Store
+                {browserEngineStatus.indexedDbSynced ? ' (Synced)' : ''}
+              </span>
+            </span>
+            <span className="gl-badge gl-badge-neutral mono">
+              100% Browser-Native (0 Server Calls)
+            </span>
+          </div>
+        </div>
+
+        <div className="gl-browser-engine-grid">
+          {/* Panel A: Client-Side Playlist & Takeout Importer */}
+          <div className="gl-browser-panel">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                Client-Side Playlist &amp; Takeout Importer
+              </div>
+              <span className="gl-badge gl-badge-neutral tabular mono">
+                {browserEngineStatus.importedPlaylistCount} imported locally
+              </span>
+            </div>
+
+            <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
+              Parse Google Takeout CSV, Apple Music exports, M3U/M3U8, or JSON playlists completely
+              in-browser via <code className="mono">FileReader</code>—zero server upload.
+            </p>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>Tag imported library as:</span>
+              <div className="gl-segmented">
+                <button
+                  type="button"
+                  className={`gl-seg-btn ${
+                    importTargetPlatform === 'apple_music' ? 'is-active' : ''
+                  }`}
+                  onClick={() => setImportTargetPlatform('apple_music')}
+                >
+                  Apple Music
+                </button>
+                <button
+                  type="button"
+                  className={`gl-seg-btn ${
+                    importTargetPlatform === 'youtube_music' ? 'is-active' : ''
+                  }`}
+                  onClick={() => setImportTargetPlatform('youtube_music')}
+                >
+                  YouTube Music
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
+              <button
+                id="btn-import-sample-playlist"
+                type="button"
+                className="gl-btn gl-btn-indigo gl-btn-sm"
+                onClick={onImportSampleBrowserPlaylist}
+              >
+                <Zap size={13} />
+                <span>Import Sample Takeout Playlist (Browser-Only)</span>
+              </button>
+
+              <label
+                htmlFor="input-import-playlist-file"
+                className="gl-btn gl-btn-sm gl-file-upload-label"
+              >
+                <Upload size={13} />
+                <span>Upload .json / .csv / .m3u</span>
+                <input
+                  id="input-import-playlist-file"
+                  type="file"
+                  accept=".json,.csv,.m3u,.m3u8,.txt"
+                  className="gl-file-input-hidden"
+                  onChange={handleFileInputChange}
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Panel B: Snapshot Portability & Ephemeral RAM Keys */}
+          <div className="gl-browser-panel">
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+              Serverless Zero-PII Snapshot &amp; Ephemeral Client Keys
+            </div>
+            <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
+              Export a sanitized JSON snapshot (all PII stripped) to back up your pre-computed
+              feeds, or hold optional browser API keys strictly in RAM.
+            </p>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                id="btn-export-browser-snapshot"
+                type="button"
+                className="gl-btn gl-btn-sm"
+                onClick={onExportBrowserSnapshot}
+              >
+                <Download size={13} />
+                <span>Export Zero-PII Browser Snapshot (.json)</span>
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+              <div className="gl-browser-key-row">
+                <input
+                  id="input-ram-apple-jwt"
+                  type="password"
+                  value={appleJwtInput}
+                  onChange={(e) => setAppleJwtInput(e.target.value)}
+                  placeholder="Apple MusicKit Developer JWT (RAM-only)"
+                  aria-label="Apple MusicKit Developer JWT (RAM-only)"
+                  className="gl-input"
+                />
+                <button
+                  id="btn-save-ram-apple"
+                  type="button"
+                  className="gl-btn gl-btn-sm"
+                  onClick={() => {
+                    onSaveEphemeralClientKey('apple_music', appleJwtInput);
+                    setAppleJwtInput('');
+                  }}
+                >
+                  <Key size={12} />
+                  <span>Save to RAM</span>
+                </button>
+                {browserEngineStatus.appleTokenInRam && (
+                  <span className="gl-badge gl-badge-emerald">Configured in Ephemeral RAM</span>
+                )}
+              </div>
+
+              <div className="gl-browser-key-row">
+                <input
+                  id="input-ram-ytm-key"
+                  type="password"
+                  value={ytmKeyInput}
+                  onChange={(e) => setYtmKeyInput(e.target.value)}
+                  placeholder="YouTube Data API v3 Browser Key (RAM-only)"
+                  aria-label="YouTube Data API v3 Browser Key (RAM-only)"
+                  className="gl-input"
+                />
+                <button
+                  id="btn-save-ram-ytm"
+                  type="button"
+                  className="gl-btn gl-btn-sm"
+                  onClick={() => {
+                    onSaveEphemeralClientKey('youtube_music', ytmKeyInput);
+                    setYtmKeyInput('');
+                  }}
+                >
+                  <Key size={12} />
+                  <span>Save to RAM</span>
+                </button>
+                {browserEngineStatus.youtubeKeyInRam && (
+                  <span className="gl-badge gl-badge-emerald">Configured in Ephemeral RAM</span>
+                )}
+              </div>
             </div>
           </div>
         </div>
