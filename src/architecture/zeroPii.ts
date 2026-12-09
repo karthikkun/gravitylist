@@ -133,7 +133,10 @@ class EphemeralSessionMemoryStore {
   private sessionInitials = 'GL';
   private readonly createdAt = new Date().toISOString();
   private appleMusicDevJwt = '';
+  private appleMusicUserToken = '';
   private youtubeDataApiKey = '';
+  private googleOAuthClientId = '';
+  private googleAccessToken = '';
 
   getDisplayProfile() {
     return {
@@ -167,14 +170,52 @@ class EphemeralSessionMemoryStore {
     return platform === 'apple_music' ? this.appleMusicDevJwt : this.youtubeDataApiKey;
   }
 
+  setAppleLiveTokens(developerJwt: string, musicUserToken?: string): void {
+    this.appleMusicDevJwt = developerJwt.trim();
+    if (musicUserToken !== undefined) {
+      this.appleMusicUserToken = musicUserToken.trim();
+    }
+  }
+
+  getAppleLiveTokens(): { developerJwt: string; musicUserToken: string } {
+    return {
+      developerJwt: this.appleMusicDevJwt,
+      musicUserToken: this.appleMusicUserToken,
+    };
+  }
+
+  setGoogleLiveTokens(params: { clientId?: string; accessToken?: string; apiKey?: string }): void {
+    if (params.clientId !== undefined) {
+      this.googleOAuthClientId = params.clientId.trim();
+    }
+    if (params.accessToken !== undefined) {
+      this.googleAccessToken = params.accessToken.trim();
+    }
+    if (params.apiKey !== undefined) {
+      this.youtubeDataApiKey = params.apiKey.trim();
+    }
+  }
+
+  getGoogleLiveTokens(): { clientId: string; accessToken: string; apiKey: string } {
+    return {
+      clientId: this.googleOAuthClientId,
+      accessToken: this.googleAccessToken,
+      apiKey: this.youtubeDataApiKey,
+    };
+  }
+
   getBrowserClientStatus() {
     return {
       appleMusicTokenConfigured: this.appleMusicDevJwt.length > 0,
+      appleUserTokenConfigured: this.appleMusicUserToken.length > 0,
       youtubeDataApiKeyConfigured: this.youtubeDataApiKey.length > 0,
+      googleClientIdConfigured: this.googleOAuthClientId.length > 0,
+      googleAccessTokenConfigured: this.googleAccessToken.length > 0,
       storageMode: 'ephemeral_ram_only' as const,
     };
   }
 }
 
 export const ephemeralSessionMemory = new EphemeralSessionMemoryStore();
+
 
