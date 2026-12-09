@@ -132,6 +132,8 @@ class EphemeralSessionMemoryStore {
   private sessionLabel = 'Listener Session';
   private sessionInitials = 'GL';
   private readonly createdAt = new Date().toISOString();
+  private appleMusicDevJwt = '';
+  private youtubeDataApiKey = '';
 
   getDisplayProfile() {
     return {
@@ -151,6 +153,28 @@ class EphemeralSessionMemoryStore {
         ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
         : this.sessionLabel.slice(0, 2).toUpperCase();
   }
+
+  setBrowserClientKey(platform: 'apple_music' | 'youtube_music', token: string): void {
+    const trimmed = token.trim();
+    if (platform === 'apple_music') {
+      this.appleMusicDevJwt = trimmed;
+    } else {
+      this.youtubeDataApiKey = trimmed;
+    }
+  }
+
+  getBrowserClientKey(platform: 'apple_music' | 'youtube_music'): string {
+    return platform === 'apple_music' ? this.appleMusicDevJwt : this.youtubeDataApiKey;
+  }
+
+  getBrowserClientStatus() {
+    return {
+      appleMusicTokenConfigured: this.appleMusicDevJwt.length > 0,
+      youtubeDataApiKeyConfigured: this.youtubeDataApiKey.length > 0,
+      storageMode: 'ephemeral_ram_only' as const,
+    };
+  }
 }
 
 export const ephemeralSessionMemory = new EphemeralSessionMemoryStore();
+

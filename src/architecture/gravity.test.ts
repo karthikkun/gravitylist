@@ -15,10 +15,18 @@ import {
   INITIAL_GLOBAL_CHART_CACHE,
   INITIAL_PLAYLISTS,
   INITIAL_TELEMETRY_EVENTS,
+  INITIAL_TRACKS,
   PRECOMPUTED_FEEDS,
   TRACK_BY_ID,
 } from '../data/mockCatalog';
 import type { FeedBucketKey, PreComputedFeedPayload, TelemetryEvent } from '../types/gravity';
+import {
+  SAMPLE_BROWSER_IMPORT_JSON,
+  computeFeedInBrowserWorker,
+  parseBrowserPlaylistImport,
+  parseZeroPiiBrowserSnapshot,
+  serializeZeroPiiBrowserSnapshot,
+} from './browserOnlyEngine';
 import {
   computeFunnelSteps,
   computeTransferSummary,
@@ -830,6 +838,147 @@ describe('GravityList Core Architecture & Deterministic Invariants', () => {
       expect(formatRouteHash('app')).toBe('#app/dashboard');
       expect(formatRouteHash('app', 'stats')).toBe('#app/stats');
       expect(formatRouteHash('app', 'connections')).toBe('#app/connections');
+    });
+  });
+
+  describe('7. Browser-Only Local-First Engine (Web Worker, File Importer & Snapshot Portability)', () => {
+    it('computeFeedInBrowserWorker updates computedAt, sets browser workerNode, prioritizes retained tracks, and strips PII', async () => {
+      const baseWithPii = {
+        ...structuredClone(PRECOMPUTED_FEEDS.feed_afternoon),
+        email: 'leaked@example.com',
+        fullName: 'Leaked User',
+      } as unknown as PreComputedFeedPayload;
+
+      const retainedTrack = INITIAL_TRACKS[14]; // trk_15
+      const retainedEvents: TelemetryEvent[] = [
+        {
+          event_id: 'evt_worker_retain_1',
+          anon_user_id: DEFAULT_ANON_USER_ID,
+          event_type: 'track_retained_library',
+          timestamp: new Date().toISOString(),
+          platform: 'both',
+          source_surface: 'mini_player',
+          feed_bucket: 'feed_afternoon',
+          track_metadata: {
+            track_id: retainedTrack.id,
+            title: retainedTrack.title,
+            artist: retainedTrack.artist,
+            genre: retainedTrack.genre,
+            isrc: retainedTrack.isrc,
+            isrc_match_confidence: retainedTrack.isrcMatchConfidence,
+            duration_sec: retainedTrack.durationSec,
+          },
+          privacy: {
+            pii_stripped: true,
+            consent_scope_verified: 'telemetryAnalytics',
+            ephemeral_session_only: true,
+          },
+        },
+        ...INITIAL_TELEMETRY_EVENTS,
+      ];
+
+      const result = await computeFeedInBrowserWorker(baseWithPii, retainedEvents, INITIAL_TRACKS);
+      expect(result.payload.workerNode).toBe('browser-web-worker-local');
+      expect(result.payload.computedAt).not.toBe(PRECOMPUTED_FEEDS.feed_afternoon.computedAt);
+      expect(result.payload.heroPlaylist.relevanceScore).toBeGreaterThanOrEqual(88);
+      expect(result.payload.heroPlaylist.relevanceScore).toBeLessThanOrEqual(99);
+      expect(result.payload.heroPlaylist.trackIds[0]).toBe(retainedTrack.id);
+
+      const serialized = JSON.stringify(result.payload);
+      expect(serialized).not.toContain('leaked@example.com');
+      expect(serialized).not.toContain('Leaked User');
+    });
+
+    it('parseBrowserPlaylistImport parses JSON, CSV, and M3U playlists with valid bundled artwork and ISRC match stats', () => {
+      const jsonPl = parseBrowserPlaylistImport(
+        SAMPLE_BROWSER_IMPORT_JSON,
+        'takeout_demo_playlist.json',
+        'youtube_music',
+        INITIAL_TRACKS
+      );
+      expect(jsonPl.name).toBe('Browser Takeout Mix • Local Import');
+      expect(jsonPl.platform).toBe('youtube_music');
+      expect(jsonPl.totalTrackCount).toBe(24);
+      expect(jsonPl.catalogStats.baseTracks).toBe(24);
+      expect(jsonPl.catalogStats.duplicateIsrcCount).toBe(3);
+      expect(jsonPl.artwork).toBeTruthy();
+      expect(jsonPl.sampleTracks.every((t) => Boolean(t.artwork))).toBe(true);
+
+      const csvInput = [
+        'Title,Artist,ISRC,Duration',
+        'Glass Horizon,Kaelen Vance,USUG12408112,3:54',
+        'Velvet Telemetry,Sora & The Quiet,GBUM72403901,218',
+        'Glass Horizon,Kaelen Vance,USUG12408112,3:54',
+      ].join('\n');
+      const csvPl = parseBrowserPlaylistImport(csvInput, 'apple_export.csv', 'apple_music', INITIAL_TRACKS);
+      expect(csvPl.totalTrackCount).toBe(3);
+      expect(csvPl.catalogStats.duplicateIsrcCount).toBe(1);
+      expect(csvPl.sampleTracks[0].matchMethod).toBe('isrc_exact');
+
+      const m3uInput = [
+        '#EXTM3U',
+        '#EXTINF:261,Lukas Lindner - Sodium Vapor',
+        '#EXTINF:294,Vespera - Cathode Pulse',
+      ].join('\n');
+      const m3uPl = parseBrowserPlaylistImport(m3uInput, 'late_night.m3u8', 'apple_music', INITIAL_TRACKS);
+      expect(m3uPl.totalTrackCount).toBe(2);
+      expect(m3uPl.sampleTracks[0].title).toBe('Sodium Vapor');
+      expect(m3uPl.sampleTracks[0].matchMethod).toBe('fuzzy_title_artist_duration');
+      expect(m3uPl.artwork).toBeTruthy();
+    });
+
+    it('serializeZeroPiiBrowserSnapshot and parseZeroPiiBrowserSnapshot round-trip state while stripping forbidden PII', () => {
+      const snapshotJson = serializeZeroPiiBrowserSnapshot({
+        anonUserId: DEFAULT_ANON_USER_ID,
+        consent: {
+          libraryAccess: true,
+          listeningActivity: true,
+          telemetryAnalytics: false,
+        },
+        feeds: {
+          feed_afternoon: PRECOMPUTED_FEEDS.feed_afternoon,
+        },
+        telemetryEvents: INITIAL_TELEMETRY_EVENTS,
+      });
+
+      const taintedObj = JSON.parse(snapshotJson) as Record<string, unknown>;
+      taintedObj.email = 'snapshot-leak@example.com';
+      taintedObj.fullName = 'Snapshot User';
+      taintedObj.raw_sub = 'oauth2|secret-sub';
+
+      const restored = parseZeroPiiBrowserSnapshot(JSON.stringify(taintedObj));
+      expect(restored.schemaVersion).toBe('0.1.0-browser-only');
+      expect(restored.anonUserId).toBe(DEFAULT_ANON_USER_ID);
+      expect(restored.consent.telemetryAnalytics).toBe(false);
+      expect(restored.feeds.feed_afternoon?.heroPlaylist.title).toBe(
+        PRECOMPUTED_FEEDS.feed_afternoon.heroPlaylist.title
+      );
+
+      const serializedRestored = JSON.stringify(restored);
+      expect(serializedRestored).not.toContain('snapshot-leak@example.com');
+      expect(serializedRestored).not.toContain('Snapshot User');
+      expect(serializedRestored).not.toContain('oauth2|secret-sub');
+    });
+
+    it('ephemeralSessionMemory holds browser client API keys in RAM only and never writes to localStorage', () => {
+      ephemeralSessionMemory.setBrowserClientKey('apple_music', 'eyJhbGciOiJFUzI1NiJ9.mock.jwt');
+      ephemeralSessionMemory.setBrowserClientKey('youtube_music', 'AIzaSyMockBrowserApiKey123');
+
+      const status = ephemeralSessionMemory.getBrowserClientStatus();
+      expect(status.appleMusicTokenConfigured).toBe(true);
+      expect(status.youtubeDataApiKeyConfigured).toBe(true);
+      expect(status.storageMode).toBe('ephemeral_ram_only');
+      expect(ephemeralSessionMemory.getBrowserClientKey('apple_music')).toBe(
+        'eyJhbGciOiJFUzI1NiJ9.mock.jwt'
+      );
+      expect(ephemeralSessionMemory.getBrowserClientKey('youtube_music')).toBe(
+        'AIzaSyMockBrowserApiKey123'
+      );
+      expect(storageMock.length).toBe(0);
+
+      // Clear test keys so global RAM singleton starts clean for other tests
+      ephemeralSessionMemory.setBrowserClientKey('apple_music', '');
+      ephemeralSessionMemory.setBrowserClientKey('youtube_music', '');
     });
   });
 });
