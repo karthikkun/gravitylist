@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Lock, Shield, X } from 'lucide-react';
+import { AlertCircle, Check, Loader2, Lock, LogIn, Shield, X } from 'lucide-react';
+import {
+  authorizeAndSyncAppleMusicLive,
+  authorizeAndSyncYouTubeLive,
+  type LiveOAuthSyncResult,
+} from '../adapters/liveBrowserOAuth';
+import { ephemeralSessionMemory } from '../architecture/zeroPii';
+import { ARTWORKS } from '../data/mockCatalog';
 import type { ConsentScopes, Platform } from '../types/gravity';
 import { AppleMusicIcon, YouTubeMusicIcon } from './PlatformBadge';
 
@@ -8,6 +15,7 @@ interface ConsentModalProps {
   initialScopes: ConsentScopes;
   anonUserId: string;
   onConfirm: (platform: Platform, scopes: ConsentScopes) => void;
+  onLiveOAuthSuccess?: (result: LiveOAuthSyncResult) => void;
   onClose: () => void;
 }
 
@@ -16,6 +24,7 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
   initialScopes,
   anonUserId,
   onConfirm,
+  onLiveOAuthSuccess,
   onClose,
 }) => {
   const [scopes, setScopes] = useState<ConsentScopes>({
@@ -23,6 +32,22 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
     libraryAccess: true,
   });
   const [submitting, setSubmitting] = useState(false);
+  const [liveSyncing, setLiveSyncing] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+
+  const [appleDevToken, setAppleDevToken] = useState<string>(
+    () => ephemeralSessionMemory.getAppleLiveTokens().developerJwt
+  );
+  const [appleUserToken, setAppleUserToken] = useState<string>(
+    () => ephemeralSessionMemory.getAppleLiveTokens().musicUserToken
+  );
+  const [googleClientId, setGoogleClientId] = useState<string>(
+    () => ephemeralSessionMemory.getGoogleLiveTokens().clientId
+  );
+  const [googleAccessToken, setGoogleAccessToken] = useState<string>(
+    () => ephemeralSessionMemory.getGoogleLiveTokens().accessToken
+  );
+
   const authorizeTimerRef = useRef<number | null>(null);
 
   const handleCancel = useCallback(() => {
@@ -31,6 +56,7 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
       authorizeTimerRef.current = null;
     }
     setSubmitting(false);
+    setLiveSyncing(false);
     onClose();
   }, [onClose]);
 
@@ -57,7 +83,7 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
   const providerTitle = isApple ? 'Apple Music' : 'Google (YouTube Music)';
   const adapterMeta = isApple
     ? 'Apple MusicKit JS v3 • Scoped User Token'
-    : 'Google OAuth 2.0 / ytmusicapi • Read/Write Playlists';
+    : 'Google OAuth 2.0 / YouTube Data API v3 • Read Playlists';
 
   const handleAuthorize = () => {
     if (authorizeTimerRef.current !== null) {
@@ -69,6 +95,32 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
       onConfirm(targetPlatform, scopes);
       setSubmitting(false);
     }, 260);
+  };
+
+  const handleLiveOAuthSignIn = async () => {
+    setLiveError(null);
+    setLiveSyncing(true);
+    try {
+      const result = isApple
+        ? await authorizeAndSyncAppleMusicLive(
+            scopes,
+            { developerToken: appleDevToken, musicUserToken: appleUserToken },
+            ARTWORKS.afternoon
+          )
+        : await authorizeAndSyncYouTubeLive(
+            scopes,
+            { clientId: googleClientId, accessToken: googleAccessToken },
+            ARTWORKS.zeroSkip
+          );
+      onLiveOAuthSuccess?.(result);
+      onConfirm(targetPlatform, scopes);
+    } catch (err) {
+      setLiveError(
+        err instanceof Error ? err.message : 'Live OAuth authorization failed.'
+      );
+    } finally {
+      setLiveSyncing(false);
+    }
   };
 
   return (
@@ -119,12 +171,12 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
           </button>
         </div>
 
-        <p style={{ margin: '14px 0 16px', fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+        <p style={{ margin: '10px 0 12px', fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
           GravityList asks only for the exact permissions needed for the features you turn on. You can
           revoke any optional scope or purge cached telemetry anytime from the Connections tab.
         </p>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {/* Scope 1: Required */}
           <div className="gl-consent-row">
             <div style={{ flex: 1 }}>
@@ -209,8 +261,8 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
         {/* Zero-PII Guarantee Box */}
         <div
           style={{
-            marginTop: 16,
-            padding: '12px 14px',
+            marginTop: 12,
+            padding: '10px 12px',
             borderRadius: 10,
             background: 'rgba(16, 185, 129, 0.08)',
             border: '1px solid rgba(16, 185, 129, 0.24)',
@@ -220,7 +272,7 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
           }}
         >
           <Shield size={16} color="#34d399" style={{ flexShrink: 0, marginTop: 2 }} />
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
             <strong style={{ color: '#34d399' }}>Zero-PII Storage Guarantee:</strong> Your email,
             real name, profile avatar, and raw OAuth ID are never written to our database or
             analytics logs. All events are keyed exclusively to your salted pseudonymous hash{' '}
@@ -231,13 +283,132 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
           </div>
         </div>
 
+        {/* Live Browser Sign-In (Real Account Data) */}
         <div
           style={{
-            marginTop: 20,
+            marginTop: 12,
+            padding: '11px 13px',
+            borderRadius: 10,
+            background: 'rgba(99, 102, 241, 0.08)',
+            border: '1px solid var(--accent-indigo-border)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>
+              Live Browser Sign-In (Real Account Data)
+            </div>
+            <span className="gl-badge gl-badge-indigo mono">RAM-Only • Direct Browser API</span>
+          </div>
+
+          <p style={{ margin: 0, fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+            {isApple
+              ? 'Enter your Apple MusicKit Developer JWT to launch the real Apple Music sign-in popup and load your personal library playlists, or use the Demo Sandbox button below.'
+              : 'Enter a Google OAuth 2.0 Web Client ID (or temporary ya29 access token) to launch the Google login popup and load your real YouTube playlists & liked music.'}
+          </p>
+
+          {isApple ? (
+            <>
+              <input
+                id="input-consent-apple-dev-token"
+                type="password"
+                value={appleDevToken}
+                onChange={(e) => setAppleDevToken(e.target.value)}
+                placeholder="Apple MusicKit Developer Token (JWT)"
+                aria-label="Apple MusicKit Developer Token (JWT)"
+                className="gl-input"
+              />
+              <input
+                id="input-consent-apple-user-token"
+                type="password"
+                value={appleUserToken}
+                onChange={(e) => setAppleUserToken(e.target.value)}
+                placeholder="Optional: Music-User-Token (leave blank to launch Apple login popup)"
+                aria-label="Apple Music-User-Token (optional)"
+                className="gl-input"
+              />
+              <button
+                id="btn-live-login-apple"
+                type="button"
+                className="gl-btn gl-btn-indigo gl-btn-sm"
+                onClick={handleLiveOAuthSignIn}
+                disabled={liveSyncing || submitting}
+                style={{ alignSelf: 'flex-start' }}
+              >
+                {liveSyncing ? <Loader2 size={14} className="spin" /> : <LogIn size={14} />}
+                <span>
+                  {liveSyncing ? 'Syncing Live Apple Library…' : 'Sign in with Apple Music (Live OAuth)'}
+                </span>
+              </button>
+            </>
+          ) : (
+            <>
+              <input
+                id="input-consent-google-client-id"
+                type="text"
+                value={googleClientId}
+                onChange={(e) => setGoogleClientId(e.target.value)}
+                placeholder="Google OAuth 2.0 Web Client ID (*.apps.googleusercontent.com)"
+                aria-label="Google OAuth 2.0 Web Client ID"
+                className="gl-input"
+              />
+              <input
+                id="input-consent-google-access-token"
+                type="password"
+                value={googleAccessToken}
+                onChange={(e) => setGoogleAccessToken(e.target.value)}
+                placeholder="Optional: Direct Google OAuth Access Token (ya29...)"
+                aria-label="Direct Google OAuth Access Token (optional)"
+                className="gl-input"
+              />
+              <button
+                id="btn-live-login-google"
+                type="button"
+                className="gl-btn gl-btn-indigo gl-btn-sm"
+                onClick={handleLiveOAuthSignIn}
+                disabled={liveSyncing || submitting}
+                style={{ alignSelf: 'flex-start' }}
+              >
+                {liveSyncing ? <Loader2 size={14} className="spin" /> : <LogIn size={14} />}
+                <span>
+                  {liveSyncing ? 'Syncing Live YouTube Library…' : 'Sign in with Google / YouTube (Live OAuth)'}
+                </span>
+              </button>
+            </>
+          )}
+
+          {liveError && (
+            <div
+              id="consent-live-oauth-error"
+              role="alert"
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 8,
+                padding: '8px 10px',
+                borderRadius: 8,
+                background: 'rgba(239, 68, 68, 0.14)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                color: '#fca5a5',
+                fontSize: 12,
+              }}
+            >
+              <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>{liveError}</span>
+            </div>
+          )}
+        </div>
+
+        <div
+          style={{
+            marginTop: 14,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 12,
+            flexWrap: 'wrap',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--text-muted)' }}>
@@ -253,7 +424,7 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
               type="button"
               className="gl-btn gl-btn-primary"
               onClick={handleAuthorize}
-              disabled={submitting}
+              disabled={submitting || liveSyncing}
             >
               <Check size={15} />
               <span>{submitting ? 'Authorizing…' : `Authorize ${isApple ? 'Apple Music' : 'YouTube Music'}`}</span>

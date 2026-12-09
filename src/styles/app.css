@@ -1516,14 +1516,14 @@ button {
 
 .gl-modal {
   width: 100%;
-  max-width: 560px;
-  max-height: 90vh;
+  max-width: 600px;
+  max-height: 94vh;
   overflow-y: auto;
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-modal);
-  padding: 24px;
+  padding: 20px 22px;
 }
 
 .gl-consent-row {
@@ -1531,7 +1531,7 @@ button {
   align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
-  padding: 13px 14px;
+  padding: 10px 13px;
   border-radius: var(--radius-md);
   background: rgba(9, 13, 20, 0.6);
   border: 1px solid var(--border-subtle);

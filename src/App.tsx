@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Info, Shield, Sparkles, Zap } from 'lucide-react';
+import type { LiveOAuthSyncResult } from './adapters/liveBrowserOAuth';
 import { adapterRegistry, postHogZeroPiiAdapter } from './adapters/mockAdapters';
 import {
   detectBrowserWorkerCapability,
@@ -555,10 +556,80 @@ export function App() {
     }));
   }, []);
 
+  const justSyncedLiveRef = useRef<boolean>(false);
+
+  const handleLiveOAuthSuccess = useCallback(
+    (result: LiveOAuthSyncResult) => {
+      justSyncedLiveRef.current = true;
+
+      if (result.tracks.length > 0) {
+        const incomingIds = new Set(result.tracks.map((t) => t.id));
+        setTracks((prev) => [...result.tracks, ...prev.filter((t) => !incomingIds.has(t.id))]);
+        setQueueIds((prev) => {
+          const merged = [...result.tracks.map((t) => t.id), ...prev.filter((id) => !incomingIds.has(id))];
+          return merged;
+        });
+        setCurrentTrackId(result.tracks[0].id);
+        setProgressSec(0);
+      }
+
+      if (result.playlists.length > 0) {
+        setPlaylists((prev) => [
+          ...result.playlists,
+          ...prev.filter((p) => p.platform !== result.platform),
+        ]);
+      }
+
+      if (result.telemetryEvents.length > 0) {
+        for (const evt of result.telemetryEvents) {
+          postHogZeroPiiAdapter.capture(evt, consent.telemetryAnalytics);
+        }
+        setTelemetryEvents([...postHogZeroPiiAdapter.getRecentEvents()]);
+      }
+
+      feedCacheEngine.ingestLivePlatformCatalog(
+        anonUserId,
+        result.tracks,
+        result.telemetryEvents
+      );
+      setCacheVersion((v) => v + 1);
+      setLocalStorageKeyCount(feedCacheEngine.listPersistedKeys().length);
+      setRamKeyTick((t) => t + 1);
+
+      setConnections((prev) => ({
+        ...prev,
+        [result.platform]: {
+          ...prev[result.platform],
+          connected: true,
+          connectedAt: new Date().toISOString(),
+          adapterLabel: result.adapterLabel,
+          tokenHealth: 'active',
+          libraryTrackCount: result.libraryTrackCount,
+          playlistCount: result.playlists.length,
+        },
+      }));
+
+      const plWord = result.playlists.length === 1 ? 'playlist' : 'playlists';
+      const trkWord = result.libraryTrackCount === 1 ? 'track' : 'tracks';
+      showToast(
+        `Synced ${result.playlists.length} real ${plWord} & ${result.libraryTrackCount} ${trkWord} from live ${
+          result.platform === 'apple_music' ? 'Apple Music' : 'Google / YouTube'
+        } account!`,
+        'emerald'
+      );
+    },
+    [anonUserId, consent.telemetryAnalytics, showToast]
+  );
+
   const handleConfirmConsent = useCallback(
     (platform: Platform, nextScopes: ConsentScopes) => {
       const normalized: ConsentScopes = { ...nextScopes, libraryAccess: true };
-      void adapterRegistry[platform].authorize(normalized);
+      const syncedLive = justSyncedLiveRef.current;
+      justSyncedLiveRef.current = false;
+
+      if (!syncedLive) {
+        void adapterRegistry[platform].authorize(normalized);
+      }
       setConsent(normalized);
       if (normalized.listeningActivity) {
         setHabitLearningPaused(false);
@@ -594,10 +665,12 @@ export function App() {
       }));
 
       setConsentModalPlatform(null);
-      showToast(
-        `Authorized ${platform === 'apple_music' ? 'Apple Music' : 'YouTube Music'} with updated Zero-PII consent scopes`,
-        'emerald'
-      );
+      if (!syncedLive) {
+        showToast(
+          `Authorized ${platform === 'apple_music' ? 'Apple Music' : 'YouTube Music'} with updated Zero-PII consent scopes`,
+          'emerald'
+        );
+      }
     },
     [showToast]
   );
@@ -969,6 +1042,7 @@ export function App() {
           initialScopes={consent}
           anonUserId={anonUserId}
           onConfirm={handleConfirmConsent}
+          onLiveOAuthSuccess={handleLiveOAuthSuccess}
           onClose={() => setConsentModalPlatform(null)}
         />
       )}

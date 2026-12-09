@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  authorizeAndSyncAppleMusicLive,
+  authorizeAndSyncYouTubeLive,
+} from '../adapters/liveBrowserOAuth';
+import {
   MockPostHogZeroPiiAdapter,
   telemetryStorageKey,
 } from '../adapters/mockAdapters';
@@ -979,6 +983,209 @@ describe('GravityList Core Architecture & Deterministic Invariants', () => {
       // Clear test keys so global RAM singleton starts clean for other tests
       ephemeralSessionMemory.setBrowserClientKey('apple_music', '');
       ephemeralSessionMemory.setBrowserClientKey('youtube_music', '');
+    });
+  });
+
+  describe('8. Live Browser OAuth & Real Library Data Integration (Apple MusicKit + Google OAuth)', () => {
+    it('authorizeAndSyncAppleMusicLive maps real Apple Music library playlists, tracks, recent plays, and updates feedCacheEngine', async () => {
+      const mockFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('/v1/me/library/playlists?')) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'p.live123',
+                  attributes: {
+                    name: 'Apple Live Rotation',
+                    description: { standard: 'Real Apple Music library playlist' },
+                    artwork: { url: 'https://is1-ssl.mzstatic.com/image/thumb/{w}x{h}bb.jpg' },
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/v1/me/library/playlists/p.live123/tracks')) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'i.trk1',
+                  attributes: {
+                    name: 'Electric Pulse',
+                    artistName: 'Kaelen Vance',
+                    albumName: 'Night Optics',
+                    genreNames: ['Electronic'],
+                    durationInMillis: 242000,
+                    contentRating: 'explicit',
+                    isrc: 'USAM12500011',
+                    artwork: { url: 'https://is1-ssl.mzstatic.com/image/thumb/art1/{w}x{h}bb.jpg' },
+                    playParams: { catalogId: '170001' },
+                  },
+                },
+                {
+                  id: 'i.trk2',
+                  attributes: {
+                    name: 'Electric Pulse',
+                    artistName: 'Kaelen Vance',
+                    albumName: 'Night Optics',
+                    genreNames: ['Electronic'],
+                    durationInMillis: 242000,
+                    isrc: 'USAM12500011',
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/v1/me/recent/played/tracks')) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'i.recent1',
+                  attributes: {
+                    name: 'Horizon Drift',
+                    artistName: 'Sora Quiet',
+                    albumName: 'Dawn Tapes',
+                    genreNames: ['Ambient'],
+                    durationInMillis: 198000,
+                    isrc: 'USAM12500022',
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('{}', { status: 404 });
+      };
+
+      const result = await authorizeAndSyncAppleMusicLive(
+        { libraryAccess: true, listeningActivity: true, telemetryAnalytics: true },
+        { developerToken: 'eyJmock.dev.jwt', musicUserToken: 'AqMockMusicUserToken991' },
+        INITIAL_TRACKS[0].artwork,
+        mockFetch
+      );
+
+      expect(result.platform).toBe('apple_music');
+      expect(result.anonUserId.startsWith('anon_')).toBe(true);
+      expect(result.playlists).toHaveLength(1);
+      expect(result.playlists[0].name).toBe('Apple Live Rotation');
+      expect(result.playlists[0].catalogStats.duplicateIsrcCount).toBe(1);
+      expect(result.playlists[0].sampleTracks[0].artwork).toContain('420x420bb.jpg');
+      expect(result.tracks.some((t) => t.isrc === 'USAM12500011' && t.explicit)).toBe(true);
+      expect(result.tracks.some((t) => t.isrc === 'USAM12500022')).toBe(true);
+      expect(result.telemetryEvents.length).toBeGreaterThanOrEqual(1);
+      expect(result.telemetryEvents.every((e) => e.privacy.pii_stripped === true)).toBe(true);
+
+      const engine = new PreComputedFeedCacheEngine();
+      engine.ingestLivePlatformCatalog(DEFAULT_ANON_USER_ID, result.tracks, result.telemetryEvents);
+      const updatedAfternoon = engine.readUserFeedBucket(DEFAULT_ANON_USER_ID, 'feed_afternoon').payload;
+      expect(updatedAfternoon.workerNode).toBe('live-oauth-browser-sync');
+      expect(updatedAfternoon.heroPlaylist.trackIds[0]).toBe(result.tracks[0].id);
+
+      ephemeralSessionMemory.setAppleLiveTokens('', '');
+    });
+
+    it('authorizeAndSyncYouTubeLive maps real YouTube playlists, parsed Artist - Title tracks, liked videos, and Zero-PII telemetry', async () => {
+      const mockFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('/youtube/v3/playlists?')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'PLliveYt01',
+                  snippet: {
+                    title: 'Late Night Synth Cuts',
+                    description: 'Synced from Google account',
+                    thumbnails: { high: { url: 'https://i.ytimg.com/vi/abc123/hqdefault.jpg' } },
+                  },
+                  contentDetails: { itemCount: 2 },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/youtube/v3/playlistItems?')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'item1',
+                  snippet: {
+                    title: 'Nadia Thorne - Midnight Concrete (Live Session)',
+                    videoOwnerChannelTitle: 'Nadia Thorne - Topic',
+                    thumbnails: { medium: { url: 'https://i.ytimg.com/vi/vid111/mqdefault.jpg' } },
+                  },
+                  contentDetails: { videoId: 'vid111' },
+                },
+                {
+                  id: 'item2',
+                  snippet: {
+                    title: 'Analog Rain',
+                    videoOwnerChannelTitle: 'Milo Kestrel - Topic',
+                  },
+                  contentDetails: { videoId: 'vid222' },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/youtube/v3/videos?') && url.includes('myRating=like')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'liked999',
+                  snippet: {
+                    title: 'Vespera - Cathode Pulse',
+                    channelTitle: 'Vespera Official',
+                    thumbnails: { high: { url: 'https://i.ytimg.com/vi/liked999/hqdefault.jpg' } },
+                  },
+                  contentDetails: { duration: 'PT4M54S' },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('{}', { status: 404 });
+      };
+
+      const result = await authorizeAndSyncYouTubeLive(
+        { libraryAccess: true, listeningActivity: true, telemetryAnalytics: true },
+        { clientId: '12345.apps.googleusercontent.com', accessToken: 'ya29.mockAccessToken777' },
+        INITIAL_TRACKS[0].artwork,
+        mockFetch
+      );
+
+      expect(result.platform).toBe('youtube_music');
+      expect(result.anonUserId.startsWith('anon_')).toBe(true);
+      expect(result.playlists).toHaveLength(1);
+      expect(result.playlists[0].name).toBe('Late Night Synth Cuts');
+      expect(result.playlists[0].totalTrackCount).toBe(2);
+
+      const firstTrack = result.tracks.find((t) => t.youtubeMusicId === 'vid111');
+      expect(firstTrack?.artist).toBe('Nadia Thorne');
+      expect(firstTrack?.title).toBe('Midnight Concrete (Live Session)');
+
+      const secondTrack = result.tracks.find((t) => t.youtubeMusicId === 'vid222');
+      expect(secondTrack?.artist).toBe('Milo Kestrel');
+      expect(secondTrack?.title).toBe('Analog Rain');
+
+      const likedTrack = result.tracks.find((t) => t.youtubeMusicId === 'liked999');
+      expect(likedTrack?.durationSec).toBe(294);
+      expect(result.telemetryEvents.length).toBeGreaterThanOrEqual(1);
+      expect(result.telemetryEvents.every((e) => e.privacy.pii_stripped === true)).toBe(true);
+
+      ephemeralSessionMemory.setGoogleLiveTokens({ clientId: '', accessToken: '', apiKey: '' });
     });
   });
 });

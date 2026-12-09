@@ -376,6 +376,64 @@ export class PreComputedFeedCacheEngine implements FeedCacheStoreAdapter {
   getAllBucketSnapshots(anonUserId: string): PreComputedFeedPayload[] {
     return FEED_BUCKETS.map((bucket) => this.readUserFeedBucket(anonUserId, bucket).payload);
   }
+
+  ingestLivePlatformCatalog(
+    anonUserId: string,
+    liveTracks: Track[],
+    telemetryEvents: TelemetryEvent[]
+  ): void {
+    if (liveTracks.length === 0) return;
+
+    const liveTrackIds = Array.from(new Set(liveTracks.map((t) => t.id)));
+    const nowIso = new Date().toISOString();
+    const startEpoch = this.purgeEpoch;
+
+    for (const bucket of FEED_BUCKETS) {
+      const memoryKey = `${anonUserId}:${bucket}`;
+      const existing =
+        this.userFeedStore.get(memoryKey) ?? structuredClone(PRECOMPUTED_FEEDS[bucket]);
+
+      const mergedHeroIds = Array.from(
+        new Set([...liveTrackIds, ...existing.heroPlaylist.trackIds])
+      ).slice(0, Math.max(5, Math.min(8, liveTrackIds.length + 2)));
+
+      const updatedSmartMixes = existing.smartMixes.map((mix, idx) => {
+        if (idx > 1) return mix;
+        const mixIds = Array.from(new Set([...liveTrackIds, ...mix.trackIds])).slice(0, 5);
+        return {
+          ...mix,
+          trackIds: mixIds,
+        };
+      });
+
+      const scoreBump = telemetryEvents.length > 0 ? 1 : 0;
+      const updated: PreComputedFeedPayload = {
+        ...existing,
+        anonUserId,
+        computedAt: nowIso,
+        workerNode: 'live-oauth-browser-sync',
+        heroPlaylist: {
+          ...existing.heroPlaylist,
+          relevanceScore: Math.min(99, existing.heroPlaylist.relevanceScore + scoreBump),
+          trackIds: mergedHeroIds,
+          artwork: liveTracks[0]?.artwork || existing.heroPlaylist.artwork,
+        },
+        smartMixes: updatedSmartMixes,
+      };
+      updated.payloadSizeKb = Number((JSON.stringify(updated).length / 1024).toFixed(1));
+
+      const key = feedStorageKey(anonUserId, bucket);
+      const clean =
+        this.purgeEpoch === startEpoch
+          ? writeSanitizedToStorage(key, updated)
+          : sanitizeZeroPii(updated).clean;
+      this.userFeedStore.set(memoryKey, clean);
+      if (this.purgeEpoch === startEpoch) {
+        void mirrorToIndexedDb(key, clean);
+      }
+    }
+  }
 }
 
 export const feedCacheEngine = new PreComputedFeedCacheEngine();
+
